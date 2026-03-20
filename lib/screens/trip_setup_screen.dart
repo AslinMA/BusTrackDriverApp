@@ -901,7 +901,9 @@ class TripSetupScreenState extends State<TripSetupScreen> {
 
                   return TrackingScreen(
                     tripId: trip.tripId!,
-                    routeNumber: trip.routeNumber ?? '',
+                    routeId: trip.routeId,
+                    driverId: widget.driverId,
+                    routeNumber: trip.routeNumber,
                     onRefresh: () async {},
                     onUpdate: ({
                       required int totalPassengers,

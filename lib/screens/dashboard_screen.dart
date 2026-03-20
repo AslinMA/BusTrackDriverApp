@@ -1,15 +1,13 @@
-import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 
-import '../config/api_config.dart';
 import '../models/driver.dart';
+import '../services/api_service.dart';
 import '../services/offline_storage.dart';
-import 'trip_setup_screen.dart';
-import 'trip_history_screen.dart';
 import 'login_screen.dart';
+import 'trip_history_screen.dart';
+import 'trip_setup_screen.dart';
 
 class DashboardScreen extends StatefulWidget {
   final Driver driver;
@@ -21,13 +19,24 @@ class DashboardScreen extends StatefulWidget {
 }
 
 class _DashboardScreenState extends State<DashboardScreen> {
+  final ApiService _apiService = ApiService();
+
   String _currentDate = '';
+  bool _loadingSummary = true;
+
   Map<String, dynamic> _todaySummary = {
     'trips': 0,
     'passengers': 0,
-    'revenue': '0',
+    'revenue': '0.00',
+    'bookings': 0,
+    'pending_payments': 0,
+    'walk_in_bookings': 0,
+    'walk_in_passengers': 0,
+    'walk_in_revenue': '0.00',
+    'app_bookings': 0,
+    'app_passengers': 0,
+    'app_revenue': '0.00',
   };
-  bool _loadingSummary = true;
 
   @override
   void initState() {
@@ -40,28 +49,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
     try {
       setState(() => _loadingSummary = true);
 
-      final url = Uri.parse(
-          '${ApiConfig.baseUrl}bookings/driver/${widget.driver.driverId}/today-summary');
+      final summary =
+      await _apiService.getDriverTodaySummary(widget.driver.driverId);
 
-      print('📊 Fetching today summary: $url');
+      if (!mounted) return;
 
-      final response = await http.get(url).timeout(
-        const Duration(seconds: 10),
-      );
+      setState(() {
+        _todaySummary = summary;
+        _loadingSummary = false;
+      });
 
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        if (data['success'] == true) {
-          setState(() {
-            _todaySummary = data['data'];
-            _loadingSummary = false;
-          });
-          print('✅ Today summary loaded: $_todaySummary');
-        }
-      }
+      print('✅ Today summary loaded: $_todaySummary');
     } catch (e) {
       print('❌ Error loading today summary: $e');
-      setState(() => _loadingSummary = false);
+      if (mounted) {
+        setState(() => _loadingSummary = false);
+      }
     }
   }
 
@@ -97,74 +100,60 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Future<void> _checkAndEndActiveTrip() async {
     try {
-      final url = Uri.parse(
-          '${ApiConfig.baseUrl}trips/driver/${widget.driver.driverId}/active');
+      final activeTrip = await _apiService.getActiveTrip(widget.driver.driverId);
 
-      print('🔍 Checking for active trips: $url');
+      if (activeTrip != null) {
+        if (!mounted) return;
 
-      final response = await http.get(url).timeout(
-        const Duration(seconds: 10),
-      );
-
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        if (data['success'] == true) {
-          if (!mounted) return;
-
-          final confirm = await showDialog<bool>(
-            context: context,
-            builder: (context) => AlertDialog(
-              title: const Text('Active Trip Found'),
-              content: const Text(
-                  'You have an active trip running. Do you want to end it and start a new trip?'),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context, false),
-                  child: const Text('Cancel'),
-                ),
-                ElevatedButton(
-                  onPressed: () => Navigator.pop(context, true),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.green,
-                  ),
-                  child: const Text('End & Start New'),
-                ),
-              ],
+        final confirm = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Active Trip Found'),
+            content: const Text(
+              'You already have an active trip. Do you want to end it and start a new one?',
             ),
-          );
-
-          if (confirm == true) {
-            final tripId = data['data']['trip_id'];
-            final endUrl = Uri.parse('${ApiConfig.baseUrl}trips/$tripId/end');
-            print('🛑 Ending active trip: $tripId');
-
-            final endResponse = await http.put(endUrl);
-
-            if (endResponse.statusCode == 200) {
-              print('✅ Successfully ended trip: $tripId');
-              if (!mounted) return;
-
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Previous trip ended successfully'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(context, true),
+                style: ElevatedButton.styleFrom(
                   backgroundColor: Colors.green,
-                  duration: Duration(seconds: 2),
                 ),
-              );
+                child: const Text('End & Start New'),
+              ),
+            ],
+          ),
+        );
 
-              _navigateToTripSetup();
-            } else {
-              throw Exception('Failed to end trip');
-            }
+        if (confirm == true) {
+          final tripId = activeTrip['trip_id'];
+          final success = await _apiService.endTrip(tripId);
+
+          if (success) {
+            if (!mounted) return;
+
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Previous trip ended successfully'),
+                backgroundColor: Colors.green,
+              ),
+            );
+
+            _navigateToTripSetup();
+          } else {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Failed to end current trip'),
+                backgroundColor: Colors.red,
+              ),
+            );
           }
-        } else {
-          _navigateToTripSetup();
         }
-      } else if (response.statusCode == 404) {
-        print('✅ No active trip found, proceeding...');
-        _navigateToTripSetup();
       } else {
-        throw Exception('Failed to check active trips');
+        _navigateToTripSetup();
       }
     } catch (e) {
       print('❌ Error checking active trip: $e');
@@ -184,7 +173,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
         ),
       ),
     ).then((_) {
-      // Refresh summary when returning from trip
       _loadTodaySummary();
     });
   }
@@ -195,7 +183,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
         const SnackBar(
           content: Text('No bus assigned to this driver'),
           backgroundColor: Colors.red,
-          duration: Duration(seconds: 3),
         ),
       );
       return;
@@ -204,8 +191,30 @@ class _DashboardScreenState extends State<DashboardScreen> {
     await _checkAndEndActiveTrip();
   }
 
+  int _intValue(String key) => int.tryParse('${_todaySummary[key] ?? 0}') ?? 0;
+
+  String _moneyValue(String key) {
+    final value = _todaySummary[key];
+    if (value == null) return '0.00';
+    return value.toString();
+  }
+
   @override
   Widget build(BuildContext context) {
+    final trips = _intValue('trips');
+    final passengers = _intValue('passengers');
+    final bookings = _intValue('bookings');
+    final pendingPayments = _intValue('pending_payments');
+
+    final walkInPassengers = _intValue('walk_in_passengers');
+    final walkInBookings = _intValue('walk_in_bookings');
+    final appPassengers = _intValue('app_passengers');
+    final appBookings = _intValue('app_bookings');
+
+    final revenue = _moneyValue('revenue');
+    final walkInRevenue = _moneyValue('walk_in_revenue');
+    final appRevenue = _moneyValue('app_revenue');
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Dashboard'),
@@ -255,14 +264,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               width: 70,
                               height: 70,
                               fit: BoxFit.cover,
-                              errorBuilder: (context, error, stackTrace) =>
-                                  Icon(Icons.person,
-                                      size: 40,
-                                      color: Colors.blue.shade700),
+                              errorBuilder: (context, error, stackTrace) {
+                                return Icon(
+                                  Icons.person,
+                                  size: 40,
+                                  color: Colors.blue.shade700,
+                                );
+                              },
                             ),
                           )
-                              : Icon(Icons.person,
-                              size: 40, color: Colors.blue.shade700),
+                              : Icon(
+                            Icons.person,
+                            size: 40,
+                            color: Colors.blue.shade700,
+                          ),
                         ),
                         const SizedBox(width: 16),
                         Expanded(
@@ -340,6 +355,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   ],
                 ),
               ),
+
               Padding(
                 padding: const EdgeInsets.all(16),
                 child: Column(
@@ -376,6 +392,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       enabled: true,
                     ),
                     const SizedBox(height: 16),
+
                     Card(
                       elevation: 2,
                       shape: RoundedRectangleBorder(
@@ -390,7 +407,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
                                 const Text(
-                                  "Today's Summary",
+                                  "Today's Earnings Dashboard",
                                   style: TextStyle(
                                     fontSize: 18,
                                     fontWeight: FontWeight.bold,
@@ -398,8 +415,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 ),
                                 if (_loadingSummary)
                                   const SizedBox(
-                                    width: 16,
-                                    height: 16,
+                                    width: 18,
+                                    height: 18,
                                     child: CircularProgressIndicator(
                                       strokeWidth: 2,
                                     ),
@@ -407,28 +424,138 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               ],
                             ),
                             const SizedBox(height: 16),
+
                             Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceAround,
                               children: [
-                                _SummaryItem(
-                                  label: 'Trips',
-                                  value: '${_todaySummary['trips'] ?? 0}',
-                                  icon: Icons.route,
-                                  color: Colors.blue,
+                                Expanded(
+                                  child: _MetricCard(
+                                    title: 'Trips',
+                                    value: '$trips',
+                                    icon: Icons.route,
+                                    color: Colors.blue,
+                                  ),
                                 ),
-                                _SummaryItem(
-                                  label: 'Passengers',
-                                  value: '${_todaySummary['passengers'] ?? 0}',
-                                  icon: Icons.people,
-                                  color: Colors.green,
-                                ),
-                                _SummaryItem(
-                                  label: 'Revenue',
-                                  value: 'Rs. ${_todaySummary['revenue'] ?? '0'}',
-                                  icon: Icons.attach_money,
-                                  color: Colors.orange,
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: _MetricCard(
+                                    title: 'Passengers',
+                                    value: '$passengers',
+                                    icon: Icons.people,
+                                    color: Colors.green,
+                                  ),
                                 ),
                               ],
+                            ),
+                            const SizedBox(height: 12),
+
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: _MetricCard(
+                                    title: 'Revenue',
+                                    value: 'Rs. $revenue',
+                                    icon: Icons.attach_money,
+                                    color: Colors.orange,
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: _MetricCard(
+                                    title: 'Pending',
+                                    value: '$pendingPayments',
+                                    icon: Icons.pending_actions,
+                                    color: Colors.red,
+                                  ),
+                                ),
+                              ],
+                            ),
+
+                            const SizedBox(height: 16),
+                            const Divider(),
+                            const SizedBox(height: 12),
+
+                            const Text(
+                              'Booking Source Split',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+
+                            Container(
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: Colors.purple.shade50,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: Colors.purple.shade100),
+                              ),
+                              child: Column(
+                                children: [
+                                  _summaryRow(
+                                    'Walk-in Bookings',
+                                    '$walkInBookings',
+                                  ),
+                                  const SizedBox(height: 8),
+                                  _summaryRow(
+                                    'Walk-in Passengers',
+                                    '$walkInPassengers',
+                                  ),
+                                  const SizedBox(height: 8),
+                                  _summaryRow(
+                                    'Walk-in Revenue',
+                                    'Rs. $walkInRevenue',
+                                  ),
+                                ],
+                              ),
+                            ),
+
+                            const SizedBox(height: 12),
+
+                            Container(
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: Colors.teal.shade50,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: Colors.teal.shade100),
+                              ),
+                              child: Column(
+                                children: [
+                                  _summaryRow(
+                                    'App Bookings',
+                                    '$appBookings',
+                                  ),
+                                  const SizedBox(height: 8),
+                                  _summaryRow(
+                                    'App Passengers',
+                                    '$appPassengers',
+                                  ),
+                                  const SizedBox(height: 8),
+                                  _summaryRow(
+                                    'App Revenue',
+                                    'Rs. $appRevenue',
+                                  ),
+                                ],
+                              ),
+                            ),
+
+                            const SizedBox(height: 12),
+
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: Colors.grey.shade100,
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: _summaryRow(
+                                'Total Bookings Today',
+                                '$bookings',
+                                valueStyle: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 16,
+                                ),
+                              ),
                             ),
                           ],
                         ),
@@ -441,6 +568,29 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _summaryRow(String label, String value, {TextStyle? valueStyle}) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            label,
+            style: TextStyle(
+              color: Colors.grey.shade700,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+        Text(
+          value,
+          style: valueStyle ??
+              const TextStyle(
+                fontWeight: FontWeight.bold,
+              ),
+        ),
+      ],
     );
   }
 }
@@ -522,14 +672,14 @@ class _ActionCard extends StatelessWidget {
   }
 }
 
-class _SummaryItem extends StatelessWidget {
-  final String label;
+class _MetricCard extends StatelessWidget {
+  final String title;
   final String value;
   final IconData icon;
   final Color color;
 
-  const _SummaryItem({
-    required this.label,
+  const _MetricCard({
+    required this.title,
     required this.value,
     required this.icon,
     required this.color,
@@ -537,32 +687,35 @@ class _SummaryItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: color.withOpacity(0.1),
-            shape: BoxShape.circle,
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withOpacity(0.18)),
+      ),
+      child: Column(
+        children: [
+          Icon(icon, color: color, size: 28),
+          const SizedBox(height: 10),
+          Text(
+            value,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 17,
+              fontWeight: FontWeight.bold,
+            ),
           ),
-          child: Icon(icon, color: color, size: 28),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          value,
-          style: const TextStyle(
-            fontSize: 18,
-            fontWeight: FontWeight.bold,
+          const SizedBox(height: 4),
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: 12,
+              color: Colors.grey.shade700,
+            ),
           ),
-        ),
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            color: Colors.grey.shade600,
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

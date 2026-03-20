@@ -1,5 +1,3 @@
-import 'route_stop.dart';
-import 'passenger_booking.dart';
 
 class Trip {
   final int? tripId;
